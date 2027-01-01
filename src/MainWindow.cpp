@@ -756,7 +756,7 @@ void MainWindow::refreshAll()
 	if ( PkgFilter::isPkgUrl( url ) )
 	    app()->dirTreeModel()->readPkg( url );
 	else
-	    app()->dirTreeModel()->openUrl( url );
+	    app()->dirTreeModel()->openUrl( url, false ); // really read from disk
 
         // No need to check if the URL is an unpkg:/ URL:
         //

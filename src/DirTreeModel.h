@@ -166,7 +166,7 @@ namespace QDirStat
 	/**
 	 * Open a directory URL.
 	 **/
-	void openUrl( const QString & url );
+	void openUrl( const QString & url, bool useBtrfind = true );
 
 	/**
 	 * Open a pkg URL: Read installed packages that match the specified

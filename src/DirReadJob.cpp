@@ -209,6 +209,7 @@ LocalDirReadJob::LocalDirReadJob( DirTree * tree,
     DirReadJob( tree, dir ),
     _dirName( dirName ),
     _scanner( 0 ),
+    _btrfindId( -1 ),
     _applyFileChildExcludeRules( false ),
     _checkedForNtfs( false ),
     _isNtfs( false )
@@ -225,9 +226,19 @@ LocalDirReadJob::~LocalDirReadJob()
 }
 
 
+void LocalDirReadJob::setBtrfindReader( const BtrfindReaderPtr & reader, int id )
+{
+    _btrfindReader = reader;
+    _btrfindId	   = id;
+}
+
+
 void LocalDirReadJob::prefetch( DirScanner * scanner )
 {
-    if ( ! _scan && ! _started )
+    if ( _btrfindReader && _btrfindReader->failed() )
+	_btrfindReader.reset();
+
+    if ( ! _scan && ! _started && ! _btrfindReader )
     {
 	_scan	 = std::make_shared<DirScan>( _dirName );
 	_scanner = scanner;
@@ -238,7 +249,32 @@ void LocalDirReadJob::prefetch( DirScanner * scanner )
 
 bool LocalDirReadJob::isReady()
 {
-    return ! _scan || _scanner->wait( _scan, MAX_WAIT_MILLISEC );
+    if ( ! _scan && _btrfindReader )
+    {
+	switch ( _btrfindReader->take( _btrfindId, MAX_WAIT_MILLISEC, _scan ) )
+	{
+	    case BtrfindReader::Ready:
+		return true;
+
+	    case BtrfindReader::Waiting:
+		return false;
+
+	    case BtrfindReader::Failed:
+
+		logWarning() << "btrfind: " << _btrfindReader->errorMessage()
+			     << "; reading from disk" << endl;
+
+		// Read this and all other pending directories from disk
+
+		if ( _queue )
+		    _queue->prefetchAll();
+
+		_btrfindReader.reset();
+		break;
+	}
+    }
+
+    return ! _scan || ! _scanner || _scanner->wait( _scan, MAX_WAIT_MILLISEC );
 }
 
 
@@ -246,15 +282,13 @@ void LocalDirReadJob::startReading()
 {
     // logDebug() << _dir << endl;
 
+    while ( ! isReady() )
+	;
+
     if ( ! _scan )
     {
 	_scan = std::make_shared<DirScan>( _dirName );
 	_scan->read();
-    }
-    else
-    {
-	while ( ! isReady() )
-	    ;
     }
 
     switch ( _scan->result )
@@ -321,6 +355,16 @@ void LocalDirReadJob::processEntries()
     {
 	struct stat & statInfo = entry.statInfo;
 
+	if ( entry.needLstat )
+	{
+	    if ( lstat( fullName( entry.name ).toUtf8(), &statInfo ) != 0 )
+		entry.error = errno;
+	}
+	else if ( _btrfindReader )
+	{
+	    statInfo.st_dev = _dir->device();
+	}
+
 	if ( entry.error != 0 )
 	{
 	    errno = entry.error;
@@ -331,7 +375,7 @@ void LocalDirReadJob::processEntries()
 	    DirInfo *subDir = new DirInfo( entry.name, &statInfo, _tree, _dir );
 	    CHECK_NEW( subDir );
 
-	    processSubDir( entry.name, subDir );
+	    processSubDir( entry.name, subDir, entry.childId );
 	}
 	else  // non-directory child
 	{
@@ -420,7 +464,7 @@ void LocalDirReadJob::finishReading( DirInfo * dir, DirReadState readState )
 }
 
 
-void LocalDirReadJob::processSubDir( const QString & entryName, DirInfo * subDir )
+void LocalDirReadJob::processSubDir( const QString & entryName, DirInfo * subDir, int btrfindId )
 {
     _dir->insertChild( subDir );
     childAdded( subDir );
@@ -447,6 +491,15 @@ void LocalDirReadJob::processSubDir( const QString & entryName, DirInfo * subDir
 	    LocalDirReadJob * job = new LocalDirReadJob( _tree, subDir, fullName( entryName ) );
 	    CHECK_NEW( job );
 	    job->setApplyFileChildExcludeRules( true );
+
+	    if ( _btrfindReader && btrfindId >= 0 )
+		job->setBtrfindReader( _btrfindReader, btrfindId );
+	    else if ( subDir->device() != _dir->device() && MountPoints::findByPath( subDir->url() ) )
+	    {
+		// Another mounted subvolume of the same Btrfs has its own index
+		job->setBtrfindReader( _tree->openBtrfindReader( subDir ), 0 );
+	    }
+
 	    _tree->addJob( job );
 	}
 	else	    // The subdirectory we just found is a mount point.
@@ -458,6 +511,7 @@ void LocalDirReadJob::processSubDir( const QString & entryName, DirInfo * subDir
 		LocalDirReadJob * job = new LocalDirReadJob( _tree, subDir, fullName( entryName ) );
 		CHECK_NEW( job );
 		job->setApplyFileChildExcludeRules( true );
+		job->setBtrfindReader( _tree->openBtrfindReader( subDir ), 0 );
 		_tree->addJob( job );
 	    }
 	    else
@@ -798,6 +852,13 @@ void DirReadJobQueue::enqueue( DirReadJob * job )
 	    _timer.start( 0 );
 	}
     }
+}
+
+
+void DirReadJobQueue::prefetchAll()
+{
+    foreach ( DirReadJob * job, _queue )
+	job->prefetch( &_scanner );
 }
 
 

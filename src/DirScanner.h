@@ -31,7 +31,9 @@ namespace QDirStat
     {
 	QString	    name;
 	struct stat statInfo;
-	int	    error;	// errno of lstat() or 0 if OK
+	int	    error     = 0;	// errno of lstat() or 0 if OK
+	int	    childId   = -1;	// see BtrfindReader::take()
+	bool	    needLstat = false;	// statInfo is still missing
     };
 
 

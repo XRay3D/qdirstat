@@ -38,6 +38,7 @@ DirTree::DirTree():
 {
     _isBusy	      = false;
     _crossFilesystems = false;
+    _useBtrfind	      = false;
     _root = new DirInfo( this );
     CHECK_NEW( _root );
 
@@ -133,8 +134,9 @@ void DirTree::reset()
 }
 
 
-void DirTree::startReading( const QString & rawUrl )
+void DirTree::startReading( const QString & rawUrl, bool useBtrfind )
 {
+    _useBtrfind = useBtrfind;
     QFileInfo fileInfo( rawUrl );
     _url = fileInfo.absoluteFilePath();
     // logDebug() << "rawUrl: \"" << rawUrl << "\"" << endl;
@@ -159,7 +161,11 @@ void DirTree::startReading( const QString & rawUrl )
 
 	if ( item->isDirInfo() )
 	{
-	    addJob( new LocalDirReadJob( this, item->toDirInfo() ) );
+	    DirInfo *	      dir = item->toDirInfo();
+	    LocalDirReadJob * job = new LocalDirReadJob( this, dir );
+	    CHECK_NEW( job );
+	    job->setBtrfindReader( openBtrfindReader( dir ), 0 );
+	    addJob( job );
 	    emit readJobFinished( _root );
 	}
 	else
@@ -176,6 +182,25 @@ void DirTree::startReading( const QString & rawUrl )
 	_isBusy = false;
 	emit finished();
     }
+}
+
+
+BtrfindReaderPtr DirTree::openBtrfindReader( DirInfo * dir ) const
+{
+    if ( ! _useBtrfind )
+	return BtrfindReaderPtr();
+
+    MountPoint * mountPoint = MountPoints::findNearestMountPoint( dir->url() );
+
+    if ( ! mountPoint || ! mountPoint->isBtrfs() )
+	return BtrfindReaderPtr();
+
+    BtrfindReaderPtr reader = BtrfindReader::open( dir->url() );
+
+    if ( reader )
+	logInfo() << "Using the btrfind index for " << dir << endl;
+
+    return reader;
 }
 
 
@@ -222,7 +247,7 @@ void DirTree::refresh( DirInfo * subtree )
     {
 	try
 	{
-	    startReading( QDir::cleanPath( firstToplevel()->url() ) );
+	    startReading( QDir::cleanPath( firstToplevel()->url() ), false );
 	}
 	catch ( const SysCallFailedException & ex )
 	{
@@ -242,7 +267,8 @@ void DirTree::refresh( DirInfo * subtree )
 	subtree->reset();
 	subtree->setExcluded( false );
 
-	_isBusy = true;
+	_isBusy	    = true;
+	_useBtrfind = false;
 	subtree->setReadState( DirReading );
 	emit startingReading();
 	addJob( new LocalDirReadJob( this, subtree ) );

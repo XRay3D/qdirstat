@@ -13,6 +13,7 @@
 
 #include <QTimer>
 
+#include "BtrfindReader.h"
 #include "DirScanner.h"
 #include "FileInfo.h"
 #include "Logger.h"
@@ -236,7 +237,16 @@ namespace QDirStat
 	virtual ~LocalDirReadJob();
 
 	/**
-	 * Let the scanner threads read the directory.
+	 * Get the content of the directory from the btrfind daemon if
+	 * possible. 'id' is the ID of the directory for that reader.
+	 *
+	 * This has to be called before adding this job to a queue.
+	 **/
+	void setBtrfindReader( const BtrfindReaderPtr & reader, int id );
+
+	/**
+	 * Let the scanner threads read the directory unless its content comes
+	 * from a BtrfindReader.
 	 *
 	 * Inherited and reimplemented from DirReadJob.
 	 **/
@@ -307,10 +317,12 @@ namespace QDirStat
 	void finishReading( DirInfo * dir, DirReadState readState );
 
 	/**
-	 * Process one subdirectory entry.
+	 * Process one subdirectory entry. 'btrfindId' is the ID of the
+	 * subdirectory for the BtrfindReader of this job or -1 if it has none.
 	 **/
 	void processSubDir( const QString & entryName,
-			    DirInfo	  * subDir    );
+			    DirInfo	  * subDir,
+			    int		    btrfindId );
 
 	/**
 	 * Return 'true' if 'entryName' matches an exclude rule of the
@@ -372,7 +384,9 @@ namespace QDirStat
 
 	QString	     _dirName;
 	DirScanPtr   _scan;
-	DirScanner * _scanner;
+	DirScanner * _scanner;		// only if _scan was added there
+	BtrfindReaderPtr _btrfindReader;
+	int	_btrfindId;
 	bool	_applyFileChildExcludeRules;
 	bool	_checkedForNtfs;
 	bool	_isNtfs;
@@ -471,6 +485,11 @@ namespace QDirStat
 	 * in progress yet.
 	 **/
 	void enqueue( DirReadJob * job );
+
+	/**
+	 * Call prefetch() for all jobs in the queue (again).
+	 **/
+	void prefetchAll();
 
 	/**
 	 * Return the scanner that reads directories in multiple threads.

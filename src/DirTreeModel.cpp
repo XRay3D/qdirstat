@@ -193,7 +193,7 @@ void DirTreeModel::clear()
 }
 
 
-void DirTreeModel::openUrl( const QString & url )
+void DirTreeModel::openUrl( const QString & url, bool useBtrfind )
 {
     CHECK_PTR( _tree );
 
@@ -201,7 +201,7 @@ void DirTreeModel::openUrl( const QString & url )
 	clear();
 
     _updateTimer.start();
-    _tree->startReading( url );
+    _tree->startReading( url, useBtrfind );
 }
 
 

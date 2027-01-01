@@ -70,8 +70,19 @@ namespace QDirStat
 	 * caller a chance to set up Qt signal connections, and for this the
 	 * constructor must return before any signals are sent, i.e. before
 	 * anything is read.
+	 *
+	 * If 'useBtrfind' is 'true', get the content from the btrfind daemon if
+	 * that is running and if it has an index for that directory. Otherwise
+	 * always read from disk.
 	 **/
-	void startReading( const QString & path );
+	void startReading( const QString & path, bool useBtrfind = true );
+
+	/**
+	 * Open a reader to get the content of 'dir' from the btrfind daemon.
+	 * Return a null pointer if this is not possible, not worthwhile or not
+	 * desired.
+	 **/
+	BtrfindReaderPtr openBtrfindReader( DirInfo * dir ) const;
 
 	/**
 	 * Forcefully stop a running read process.
@@ -477,6 +488,7 @@ namespace QDirStat
 	DirInfo *		_root;
 	DirReadJobQueue		_jobQueue;
 	bool			_crossFilesystems;
+	bool			_useBtrfind;
 	bool			_isBusy;
 	QString			_device;
 	QString			_url;

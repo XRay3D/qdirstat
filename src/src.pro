@@ -60,6 +60,7 @@ SOURCES	  = main.cpp			\
 	    DelayedRebuilder.cpp	\
 	    DirInfo.cpp			\
 	    DirReadJob.cpp		\
+	    BtrfindReader.cpp		\
 	    DirScanner.cpp		\
 	    DirSaver.cpp		\
 	    DirTree.cpp			\
@@ -171,6 +172,7 @@ HEADERS	  =				\
 	    DelayedRebuilder.h		\
 	    DirInfo.h			\
 	    DirReadJob.h		\
+	    BtrfindReader.h		\
 	    DirScanner.h		\
 	    DirSaver.h			\
 	    DirTree.h			\
