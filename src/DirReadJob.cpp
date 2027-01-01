@@ -7,10 +7,9 @@
  */
 
 
-#include <dirent.h>     // struct dirent
-#include <fcntl.h>	// AT_ constants (fstatat() flags)
-#include <unistd.h>     // R_OK, X_OK
+#include <errno.h>
 
+#include <QElapsedTimer>
 #include <QMutableListIterator>
 #include <QMultiMap>
 
@@ -21,6 +20,17 @@
 #include "ExcludeRules.h"
 #include "MountPoints.h"
 #include "Exception.h"
+
+// How long to keep on processing read jobs before returning to the main loop
+#define TIME_SLICE_MILLISEC		20
+
+// Check the time only after this many read jobs: Depending on the clock source
+// of the system (e.g. HPET), that may be more expensive than a small read job.
+#define JOBS_PER_TIME_CHECK		16
+
+// How long to wait for a directory that is still being read in another thread
+// before returning to the main loop
+#define MAX_WAIT_MILLISEC		10
 
 #define DONT_TRUST_NTFS_HARD_LINKS      1
 #define VERBOSE_NTFS_HARD_LINKS         0
@@ -194,190 +204,208 @@ bool LocalDirReadJob::_warnedAboutNtfsHardLinks = false;
 
 
 LocalDirReadJob::LocalDirReadJob( DirTree * tree,
-				  DirInfo * dir ):
+				  DirInfo * dir,
+				  const QString & dirName ):
     DirReadJob( tree, dir ),
+    _dirName( dirName ),
+    _scanner( 0 ),
     _applyFileChildExcludeRules( false ),
     _checkedForNtfs( false ),
     _isNtfs( false )
 {
-    if ( _dir )
+    if ( _dir && _dirName.isEmpty() )
 	_dirName = _dir->url();
 }
 
 
 LocalDirReadJob::~LocalDirReadJob()
 {
-    // NOP
+    if ( _scan && _scanner )
+	_scanner->release( _scan );
+}
+
+
+void LocalDirReadJob::prefetch( DirScanner * scanner )
+{
+    if ( ! _scan && ! _started )
+    {
+	_scan	 = std::make_shared<DirScan>( _dirName );
+	_scanner = scanner;
+	_scanner->add( _scan );
+    }
+}
+
+
+bool LocalDirReadJob::isReady()
+{
+    return ! _scan || _scanner->wait( _scan, MAX_WAIT_MILLISEC );
 }
 
 
 void LocalDirReadJob::startReading()
 {
-    struct dirent * entry;
-    struct stat	    statInfo;
-    QString	    defaultCacheName = DEFAULT_CACHE_NAME;
-    DIR *	    diskDir;
-
     // logDebug() << _dir << endl;
 
-    bool ok = true;
-
-    if ( access( _dirName.toUtf8(), X_OK | R_OK ) != 0 )
+    if ( ! _scan )
     {
-	ok = false;
-	logWarning() << "No permission to read directory " << _dirName << endl;
-	finishReading( _dir, DirPermissionDenied );
+	_scan = std::make_shared<DirScan>( _dirName );
+	_scan->read();
+    }
+    else
+    {
+	while ( ! isReady() )
+	    ;
     }
 
-    if ( ok )
+    switch ( _scan->result )
     {
-	diskDir = ::opendir( _dirName.toUtf8() );
+	case DirScan::ScanPermissionDenied:
+	    logWarning() << "No permission to read directory " << _dirName << endl;
+	    finishReading( _dir, DirPermissionDenied );
+	    break;
 
-	if ( ! diskDir )
-	{
+	case DirScan::ScanError:
 	    logWarning() << "opendir(" << _dirName << ") failed" << endl;
-	    ok = false;
-	    // opendir() doesn't set 'errno' according to POSIX	 :-(
 	    finishReading( _dir, DirError );
-	}
-    }
+	    break;
 
-    if ( ok )
-    {
-	_dir->setReadState( DirReading );
-	int dirFd = dirfd( diskDir );
-	int flags = AT_SYMLINK_NOFOLLOW;
+	case DirScan::ScanOk:
+	    _dir->setReadState( DirReading );
 
-#ifdef AT_NO_AUTOMOUNT
-	flags |= AT_NO_AUTOMOUNT;
-#endif
+	    if ( readAnyCacheFile() )
+		return;
 
-	QMultiMap<ino_t, QString> entryMap;
+	    // If reading a cache file was successful, the read job (this
+	    // object) was just deleted, and we may no longer access any member
+	    // variables; just return.
 
-	while ( ( entry = readdir( diskDir ) ) )
-	{
-	    QString entryName = QString::fromUtf8( entry->d_name );
-
-	    if ( entryName != "."  &&
-		 entryName != ".."   )
-	    {
-		entryMap.insert( entry->d_ino, entryName );
-	    }
-	}
-
-	// QMultiMap (just like QMap) guarantees sort order by keys, so we are
-	// now iterating over the directory entries by i-number order. Most
-	// filesystems will benefit from that since they store i-nodes sorted
-	// by i-number on disk, so (at least with rotational disks) seek times
-	// are minimized by this strategy.
-	//
-	// Notice that we need a QMultiMap, not just a map: If a file has
-	// multiple hard links in the same directory, a QMap would store only
-	// one of them, all others would go missing in the DirTree.
-
-	foreach ( QString entryName, entryMap )
-	{
-	    if ( fstatat( dirFd, entryName.toUtf8(), &statInfo, flags ) == 0 )	// OK?
-	    {
-		if ( S_ISDIR( statInfo.st_mode ) )	// directory child?
-		{
-		    DirInfo *subDir = new DirInfo( entryName, &statInfo, _tree, _dir );
-		    CHECK_NEW( subDir );
-
-		    processSubDir( entryName, subDir );
-
-		}
-		else  // non-directory child
-		{
-		    if ( entryName == defaultCacheName )	// .qdirstat.cache.gz found?
-		    {
-			logDebug() << "Found cache file " << defaultCacheName << endl;
-
-			// Try to read the cache file. If that was successful and the toplevel
-			// path in that cache file matches the path of the directory we are
-			// reading right now, the directory is finished reading, the read job
-			// (this object) was just deleted, and we may no longer access any
-			// member variables; just return.
-
-			if ( readCacheFile( entryName ) )
-			    return;
-		    }
-
-#if DONT_TRUST_NTFS_HARD_LINKS
-
-                    if ( statInfo.st_nlink > 1 && isNtfs() )
-                    {
-                        // NTFS seems to return bogus hard link counts; use 1 instead.
-                        // See  https://github.com/shundhammer/qdirstat/issues/88
-
-#if ! VERBOSE_NTFS_HARD_LINKS
-                        if ( ! _warnedAboutNtfsHardLinks )
-#endif
-                        {
-                            logWarning() << "Not trusting NTFS with hard links: \""
-                                         << _dir->url() << "/" << entryName
-                                         << "\" links: " << (long) statInfo.st_nlink
-                                         << " -> resetting to 1"
-                                         << endl;
-                            _warnedAboutNtfsHardLinks = true;
-                        }
-
-                        statInfo.st_nlink = 1;
-                    }
-#endif
-		    FileInfo * child = new FileInfo( entryName, &statInfo, _tree, _dir );
-		    CHECK_NEW( child );
-
-		    if ( checkIgnoreFilters( entryName ) )
-		    {
-			// logDebug() << "Ignoring " << child << endl;
-			_dir->addToAttic( child );
-		    }
-		    else
-			_dir->insertChild( child );
-
-		    childAdded( child );
-		}
-	    }
-	    else  // lstat() error
-	    {
-		handleLstatError( entryName );
-	    }
-	}
-
-	closedir( diskDir );
-	DirReadState readState = DirFinished;
-
-	//
-	// Check all entries against exclude rules that match against any
-	// direct non-directory entry.
-	//
-	// Doing this now is a performance optimization: This could also be
-	// done immediately after each entry is read, but that would mean
-	// iterating over all exclude rules for every single directory entry,
-	// even if there are no exclude rules that match against any
-	// files, so it would be a general performance penalty.
-	//
-	// Doing this after all entries are read means more cleanup if any
-	// exclude rule does match, but that is the exceptional case; if there
-	// are no such rules to begin with, the match function returns 'false'
-	// immediately, so the performance impact is minimal.
-	//
-	// Also intentionally not also checking the DirTree specific exclude
-	// rules here: They are meant strictly for directory exclude rules.
-
-	if ( _applyFileChildExcludeRules &&
-	     ExcludeRules::instance()->matchDirectChildren( _dir ) )
-	{
-	    excludeDirLate();
-	    readState = DirOnRequestOnly;
-	}
-
-	finishReading( _dir, readState );
+	    processEntries();
+	    break;
     }
 
     finished();
     // Don't add anything after finished() since this deletes this job!
+}
+
+
+bool LocalDirReadJob::readAnyCacheFile()
+{
+    const QString defaultCacheName = DEFAULT_CACHE_NAME;
+
+    for ( const DirScanEntry & entry : _scan->entries )
+    {
+	if ( entry.name == defaultCacheName &&	// .qdirstat.cache.gz found?
+	     entry.error == 0		    &&
+	     ! S_ISDIR( entry.statInfo.st_mode ) )
+	{
+	    logDebug() << "Found cache file " << defaultCacheName << endl;
+
+	    // Try to read the cache file. If that was successful and the
+	    // toplevel path in that cache file matches the path of the
+	    // directory we are reading right now, the directory is finished
+	    // reading.
+
+	    return readCacheFile( entry.name );
+	}
+    }
+
+    return false;
+}
+
+
+void LocalDirReadJob::processEntries()
+{
+    FileInfoList fileChildren;
+
+    for ( DirScanEntry & entry : _scan->entries )
+    {
+	struct stat & statInfo = entry.statInfo;
+
+	if ( entry.error != 0 )
+	{
+	    errno = entry.error;
+	    handleLstatError( entry.name );
+	}
+	else if ( S_ISDIR( statInfo.st_mode ) )	// directory child?
+	{
+	    DirInfo *subDir = new DirInfo( entry.name, &statInfo, _tree, _dir );
+	    CHECK_NEW( subDir );
+
+	    processSubDir( entry.name, subDir );
+	}
+	else  // non-directory child
+	{
+#if DONT_TRUST_NTFS_HARD_LINKS
+
+	    if ( statInfo.st_nlink > 1 && isNtfs() )
+	    {
+		// NTFS seems to return bogus hard link counts; use 1 instead.
+		// See	https://github.com/shundhammer/qdirstat/issues/88
+
+#if ! VERBOSE_NTFS_HARD_LINKS
+		if ( ! _warnedAboutNtfsHardLinks )
+#endif
+		{
+		    logWarning() << "Not trusting NTFS with hard links: \""
+				 << _dir->url() << "/" << entry.name
+				 << "\" links: " << (long) statInfo.st_nlink
+				 << " -> resetting to 1"
+				 << endl;
+		    _warnedAboutNtfsHardLinks = true;
+		}
+
+		statInfo.st_nlink = 1;
+	    }
+#endif
+	    FileInfo * child = new FileInfo( entry.name, &statInfo, _tree, _dir );
+	    CHECK_NEW( child );
+
+	    if ( checkIgnoreFilters( entry.name ) )
+	    {
+		// logDebug() << "Ignoring " << child << endl;
+		_dir->addToAttic( child );
+		childAdded( child );
+	    }
+	    else
+	    {
+		fileChildren << child;
+	    }
+	}
+    }
+
+    _dir->insertFileChildren( fileChildren );
+
+    foreach ( FileInfo * child, fileChildren )
+	childAdded( child );
+
+    //
+    // Check all entries against exclude rules that match against any
+    // direct non-directory entry.
+    //
+    // Doing this now is a performance optimization: This could also be
+    // done immediately after each entry is read, but that would mean
+    // iterating over all exclude rules for every single directory entry,
+    // even if there are no exclude rules that match against any
+    // files, so it would be a general performance penalty.
+    //
+    // Doing this after all entries are read means more cleanup if any
+    // exclude rule does match, but that is the exceptional case; if there
+    // are no such rules to begin with, the match function returns 'false'
+    // immediately, so the performance impact is minimal.
+    //
+    // Also intentionally not also checking the DirTree specific exclude
+    // rules here: They are meant strictly for directory exclude rules.
+
+    DirReadState readState = DirFinished;
+
+    if ( _applyFileChildExcludeRules &&
+	 ExcludeRules::instance()->matchDirectChildren( _dir ) )
+    {
+	excludeDirLate();
+	readState = DirOnRequestOnly;
+    }
+
+    finishReading( _dir, readState );
 }
 
 
@@ -416,7 +444,7 @@ void LocalDirReadJob::processSubDir( const QString & entryName, DirInfo * subDir
     {
 	if ( ! crossingFilesystems(_dir, subDir ) ) // normal case
 	{
-	    LocalDirReadJob * job = new LocalDirReadJob( _tree, subDir );
+	    LocalDirReadJob * job = new LocalDirReadJob( _tree, subDir, fullName( entryName ) );
 	    CHECK_NEW( job );
 	    job->setApplyFileChildExcludeRules( true );
 	    _tree->addJob( job );
@@ -427,7 +455,7 @@ void LocalDirReadJob::processSubDir( const QString & entryName, DirInfo * subDir
 
 	    if ( _tree->crossFilesystems() && shouldCrossIntoFilesystem( subDir ) )
 	    {
-		LocalDirReadJob * job = new LocalDirReadJob( _tree, subDir );
+		LocalDirReadJob * job = new LocalDirReadJob( _tree, subDir, fullName( entryName ) );
 		CHECK_NEW( job );
 		job->setApplyFileChildExcludeRules( true );
 		_tree->addJob( job );
@@ -761,6 +789,7 @@ void DirReadJobQueue::enqueue( DirReadJob * job )
     {
 	_queue.append( job );
 	job->setQueue( this );
+	job->prefetch( &_scanner );
 
 	if ( ! _timer.isActive() )
 	{
@@ -864,10 +893,30 @@ void DirReadJobQueue::killAll( DirInfo * subtree, DirReadJob * exceptJob )
 
 void DirReadJobQueue::timeSlicedRead()
 {
-    if ( _queue.isEmpty() )
-	_timer.stop();
-    else
-	_queue.first()->read();
+    QElapsedTimer timeSlice;
+    timeSlice.start();
+    int jobCount = 0;
+
+    // Process as many jobs as possible in one go: Returning to the main loop
+    // after each directory is quite some overhead if there are many of them.
+    //
+    // Notice that each read() may change the queue in any way.
+
+    while ( ! _queue.isEmpty() )
+    {
+	DirReadJob * job = _queue.first();
+
+	if ( ! job->isReady() )
+	    return;
+
+	job->read();
+
+	if ( ++jobCount % JOBS_PER_TIME_CHECK == 0 &&
+	     timeSlice.hasExpired( TIME_SLICE_MILLISEC ) )
+	    return;
+    }
+
+    _timer.stop();
 }
 
 

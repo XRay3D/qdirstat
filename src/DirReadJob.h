@@ -13,6 +13,7 @@
 
 #include <QTimer>
 
+#include "DirScanner.h"
 #include "FileInfo.h"
 #include "Logger.h"
 
@@ -72,6 +73,23 @@ namespace QDirStat
 	 * called yet.
 	 **/
 	virtual void read();
+
+	/**
+	 * Notification that this job was added to a job queue. Derived classes
+	 * can use the scanner to read data ahead in other threads.
+	 *
+	 * This default implementation does nothing.
+	 **/
+	virtual void prefetch( DirScanner * scanner ) { Q_UNUSED( scanner ); }
+
+	/**
+	 * Return 'true' if read() can be called now without having to wait
+	 * for data from other threads. This may wait for that data for some
+	 * milliseconds.
+	 *
+	 * This default implementation always returns 'true'.
+	 **/
+	virtual bool isReady() { return true; }
 
 	/**
 	 * Returns the corresponding DirInfo item.
@@ -205,14 +223,31 @@ namespace QDirStat
     {
     public:
 	/**
-	 * Constructor.
+	 * Constructor. If the path of 'dir' is already known, it can be passed
+	 * in 'dirName'; otherwise it is obtained from 'dir'.
 	 **/
-	LocalDirReadJob( DirTree * tree, DirInfo * dir );
+	LocalDirReadJob( DirTree *	 tree,
+			 DirInfo *	 dir,
+			 const QString & dirName = QString() );
 
 	/**
 	 * Destructor.
 	 **/
 	virtual ~LocalDirReadJob();
+
+	/**
+	 * Let the scanner threads read the directory.
+	 *
+	 * Inherited and reimplemented from DirReadJob.
+	 **/
+	virtual void prefetch( DirScanner * scanner ) Q_DECL_OVERRIDE;
+
+	/**
+	 * Return 'true' if the scanner threads are done with this directory.
+	 *
+	 * Inherited and reimplemented from DirReadJob.
+	 **/
+	virtual bool isReady() Q_DECL_OVERRIDE;
 
 	/**
 	 * Obtain information about the URL specified and create a new FileInfo
@@ -253,6 +288,17 @@ namespace QDirStat
 	 * Inherited and reimplemented from DirReadJob.
 	 **/
 	virtual void startReading();
+
+	/**
+	 * Create the children from the entries that were read.
+	 **/
+	void processEntries();
+
+	/**
+	 * Check if there is a cache file among the entries that were read, and
+	 * if there is one, try to read it. See also readCacheFile().
+	 **/
+	bool readAnyCacheFile();
 
 	/**
 	 * Finish reading the directory: Set the specified read state, send
@@ -324,7 +370,9 @@ namespace QDirStat
 	// Data members
 	//
 
-	QString _dirName;
+	QString	     _dirName;
+	DirScanPtr   _scan;
+	DirScanner * _scanner;
 	bool	_applyFileChildExcludeRules;
 	bool	_checkedForNtfs;
 	bool	_isNtfs;
@@ -423,6 +471,11 @@ namespace QDirStat
 	 * in progress yet.
 	 **/
 	void enqueue( DirReadJob * job );
+
+	/**
+	 * Return the scanner that reads directories in multiple threads.
+	 **/
+	DirScanner * scanner() { return &_scanner; }
 
 	/**
 	 * Remove the head of the queue and return it.
@@ -527,6 +580,7 @@ namespace QDirStat
 	QList<DirReadJob *>  _queue;
 	QList<DirReadJob *>  _blocked;
 	QTimer		     _timer;
+	DirScanner	     _scanner;
     };
 
 

@@ -651,6 +651,82 @@ void DirInfo::childAdded( FileInfo * newChild )
 }
 
 
+void DirInfo::insertFileChildren( const FileInfoList & newChildren )
+{
+    if ( newChildren.isEmpty() )
+	return;
+
+    if ( _dotEntry )
+    {
+	_dotEntry->insertFileChildren( newChildren );
+	return;
+    }
+
+    FileChildrenSum sum = { 0, 0, 0, 0, 0, 0, 0 };
+
+    foreach ( FileInfo * child, newChildren )
+    {
+	child->setNext( _firstChild );
+	_firstChild = child;
+	child->setParent( this );
+
+	sum.size	  += child->size();
+	sum.allocatedSize += child->allocatedSize();
+	sum.blocks	  += child->blocks();
+	sum.items++;
+
+	if ( child->mtime() > sum.latestMtime )
+	    sum.latestMtime = child->mtime();
+
+	if ( child->isFile() )
+	{
+	    sum.files++;
+	    time_t oldest = child->oldestFileMtime();
+
+	    if ( oldest > 0 && ( sum.oldestFileMtime == 0 || oldest < sum.oldestFileMtime ) )
+		sum.oldestFileMtime = oldest;
+	}
+    }
+
+    if ( ! _summaryDirty )
+	_directChildrenCount += sum.items;
+
+    addFileChildrenSum( sum );
+}
+
+
+void DirInfo::addFileChildrenSum( const FileChildrenSum & sum )
+{
+    // This corresponds to childAdded() for non-ignored non-directories
+
+    for ( DirInfo * dir = this; dir; dir = dir->parent() )
+    {
+	dir->_totalUnignoredItems += sum.items;
+
+	if ( ! dir->_summaryDirty )
+	{
+	    dir->_totalSize	     += sum.size;
+	    dir->_totalAllocatedSize += sum.allocatedSize;
+	    dir->_totalBlocks	     += sum.blocks;
+	    dir->_totalItems	     += sum.items;
+	    dir->_totalFiles	     += sum.files;
+
+	    if ( sum.latestMtime > dir->_latestMtime )
+		dir->_latestMtime = sum.latestMtime;
+
+	    if ( sum.oldestFileMtime > 0 &&
+		 ( dir->_oldestFileMtime == 0 || sum.oldestFileMtime < dir->_oldestFileMtime ) )
+	    {
+		dir->_oldestFileMtime = sum.oldestFileMtime;
+	    }
+	}
+
+	if ( dir->_lastSortCol != ReadJobsCol )
+	    dir->dropSortCache();
+    }
+}
+
+
 void DirInfo::deletingChild( FileInfo * child )
 {
     /**

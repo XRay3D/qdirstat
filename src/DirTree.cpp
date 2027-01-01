@@ -142,6 +142,7 @@ void DirTree::startReading( const QString & rawUrl )
     MountPoint * mountPoint = MountPoints::findNearestMountPoint( _url );
     _device = mountPoint ? mountPoint->device() : "";
     logInfo() << "device: " << _device << endl;
+    _jobQueue.scanner()->setThreadLimit( DirScanner::threadLimitForDevice( _device ) );
 
     if ( _root->hasChildren() )
 	clear();

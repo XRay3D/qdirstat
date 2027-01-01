@@ -347,6 +347,18 @@ namespace QDirStat
 	virtual void childAdded( FileInfo * newChild ) Q_DECL_OVERRIDE;
 
 	/**
+	 * Insert several new children into the children list at once.
+	 *
+	 * This does the same as calling insertChild() for each one of them,
+	 * but it updates the summaries of this directory and all its ancestors
+	 * only once for all of them.
+	 *
+	 * None of the children may be a directory, and none of them may be
+	 * ignored.
+	 **/
+	void insertFileChildren( const FileInfoList & newChildren );
+
+	/**
 	 * Remove a child from the children list.
 	 *
 	 * IMPORTANT: This MUST be called just prior to deleting an object of
@@ -632,6 +644,26 @@ namespace QDirStat
 
 
     private:
+
+	/**
+	 * Sums of some new non-directory children
+	 **/
+	struct FileChildrenSum
+	{
+	    FileSize size;
+	    FileSize allocatedSize;
+	    FileSize blocks;
+	    int	     items;
+	    int	     files;
+	    time_t   latestMtime;
+	    time_t   oldestFileMtime;
+	};
+
+	/**
+	 * Add the sums of new direct children to the summaries of this
+	 * directory and all its ancestors.
+	 **/
+	void addFileChildrenSum( const FileChildrenSum & sum );
 
 	void init();
 

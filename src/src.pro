@@ -60,6 +60,7 @@ SOURCES	  = main.cpp			\
 	    DelayedRebuilder.cpp	\
 	    DirInfo.cpp			\
 	    DirReadJob.cpp		\
+	    DirScanner.cpp		\
 	    DirSaver.cpp		\
 	    DirTree.cpp			\
 	    DirTreeCache.cpp		\
@@ -170,6 +171,7 @@ HEADERS	  =				\
 	    DelayedRebuilder.h		\
 	    DirInfo.h			\
 	    DirReadJob.h		\
+	    DirScanner.h		\
 	    DirSaver.h			\
 	    DirTree.h			\
 	    DirTreeCache.h		\
